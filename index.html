@@ -148,6 +148,7 @@
     }
     @media(max-width:720px){.kpis{grid-template-columns:1fr 1fr}.dashgrid{grid-template-columns:1fr}.row2{flex-wrap:wrap}.row2>*{min-width:180px}.grade{grid-template-columns:repeat(4,1fr)}}
     @media(max-width:520px){.grade{grid-template-columns:repeat(3,1fr)}.datebar{flex-direction:column;align-items:stretch}.datebar>div{width:100%}}
+  @media print{.side,.topbar,.btn,.toast,.pagehead,.content>.card:first-of-type{display:none!important}.content{padding:0;max-width:none}.card{box-shadow:none;break-inside:avoid}body{background:white;color:black}}
   </style>
 </head>
 
@@ -157,7 +158,7 @@
   <script type="text/babel">
     const {useState,useEffect,useMemo}=React;
 
-    const SCRIPT_URL="https://script.google.com/macros/s/AKfycbwHpOMi3Y2gINU9QbbVr1fJXXPqcWnRRkWojs5XYqCEE9itApWu3_hxzJq90xX30NbPuw/exec";
+    const SCRIPT_URL="https://script.google.com/macros/s/AKfycbxcuG_plmwPuXsOrI5C098Sehl-__nJCHq-9wsxgl_Sl1OedC8_rNUM9u_8x_ZPYQ8QtA/exec";
     const LOGO_URL="https://recursos.qvestido.com.br/i/SVG-diversos/logo.svg";
     const GRADE=["Tamanho Único","XPP/34","PP/36","P/38","M/40","G/42","GG/44","G1/46","G2/48","G3/50","G4/52"];
     const THEMES=[
@@ -176,7 +177,7 @@
       const res=await fetch(SCRIPT_URL,{
         method:"POST",
         headers:{"Content-Type":"text/plain;charset=utf-8"},
-        body:JSON.stringify(payload)
+        body:JSON.stringify({responsavel:localStorage.getItem("qv_nome")||"",...payload})
       });
       if(!res.ok) throw new Error("Falha na comunicação com o Apps Script.");
       const data=await res.json();
@@ -223,7 +224,7 @@
       if(!v)return "";
       const d=new Date(v);
       if(isNaN(d))return String(v);
-      return d.toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
+      return d.toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo",day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
     }
     function fmtDia(v){
       const d=new Date(v);
@@ -501,10 +502,10 @@
       }
       async function remover(a){
         setDel(null);setLista(l=>l.filter(x=>x.id!==a.id));
-        try{await api({action:"deleteAvulso",id:a.id});flash("Removido 🗑️")}catch(e){flash("Erro: "+e.message);carregar()}
+        try{await api({action:"deleteAvulso",id:a.id,senha:prompt("Senha de exclusão")});flash("Removido 🗑️")}catch(e){flash("Erro: "+e.message);carregar()}
       }
       async function limparFeitos(){
-        try{const {deleted}=await api({action:"limparAvulsosFeitos"});flash(`${deleted||0} concluído(s) limpo(s) 🧹`);carregar()}catch(e){flash("Erro: "+e.message)}
+        try{const {deleted}=await api({action:"limparAvulsosFeitos",senha:prompt("Senha de exclusão")});flash(`${deleted||0} concluído(s) limpo(s) 🧹`);carregar()}catch(e){flash("Erro: "+e.message)}
       }
       const filtrada=useMemo(()=>{const l=lista||[];if(filtro==="abertos")return l.filter(a=>!a.feito);if(filtro==="feitos")return l.filter(a=>a.feito);return l},[lista,filtro]);
       const abertos=(lista||[]).filter(a=>!a.feito).length,feitos=(lista||[]).filter(a=>a.feito).length;
@@ -813,7 +814,7 @@
       const carregar=async()=>{setDados(null);try{const {romaneios}=await api({action:"listRomaneios"});setDados(romaneios||[])}catch(e){flash("Erro: "+e.message);setDados([])}};
       useEffect(()=>{carregar()},[]);
       const toggleSel=id=>setSel(s=>{const n=new Set(s);if(n.has(id))n.delete(id);else n.add(id);return n});
-      async function confirmarDelete(senha){await api({action:"deleteRomaneio",id:del.id,senha});setDel(null);flash("Romaneio excluído 🗑️");carregar()}
+      async function confirmarDelete(senha){const motivo=prompt("Motivo da exclusão:");if(!motivo?.trim())throw new Error("Informe o motivo.");await api({action:"deleteRomaneio",id:del.id,senha,motivo});setDel(null);flash("Romaneio excluído 🗑️");carregar()}
       async function abrirEdicao(r){
         const estado=estadoEdicao(r);
         if(!estado.podeEditar){flash(r.status!=="enviado"?"Só dá pra editar romaneio ainda não conferido.":"Limite de edições atingido ou janela de 48h encerrada.");return}
@@ -849,6 +850,18 @@
       </div>
     }
 
+
+    function Gestao({modo,flash}){
+      const [dados,setDados]=useState([]),[senha,setSenha]=useState(""),[inicio,setInicio]=useState(""),[fim,setFim]=useState(""),[busca,setBusca]=useState(""),[ocupado,setOcupado]=useState(false);
+      const privado=modo==="auditoria"||modo==="lixeira";
+      async function carregar(){setOcupado(true);try{const r=await api({action:privado?modo:"relatorio",senha});setDados(r.registros||[])}catch(e){flash(e.message)}finally{setOcupado(false)}}
+      useEffect(()=>{setDados([]);if(!privado)carregar()},[modo]);
+      const filtrados=dados.filter(r=>{const dia=String(r.data||r.data_criacao||"").slice(0,10);return (!inicio||dia>=inicio)&&(!fim||dia<=fim)&&JSON.stringify(r).toLowerCase().includes(busca.toLowerCase())});
+      const linhas=filtrados.map(r=>({ID:r.id,Data:fmtData(r.data||r.data_criacao),Responsável:r.responsavel||r.criado_por||"",Origem:r.origem||"",Destino:r.destino||"",Status:r.status||r.resultado||"",Etapa:r.etapa||"",Ação:r.acao||"",Motivo:r.motivo||"",Peças:(r.itens||[]).reduce((s,i)=>s+Number(i.quantidade_enviada||0),0)}));
+      function excel(){const w=XLSX.utils.book_new();XLSX.utils.book_append_sheet(w,XLSX.utils.json_to_sheet(linhas),"Resumo");const itens=filtrados.flatMap(r=>(r.itens||[]).map(i=>({...i,romaneio_id:r.id})));if(itens.length)XLSX.utils.book_append_sheet(w,XLSX.utils.json_to_sheet(itens),"Itens");if(modo==="auditoria")XLSX.utils.book_append_sheet(w,XLSX.utils.json_to_sheet(filtrados),"Auditoria");XLSX.writeFile(w,"QVestido-"+modo+".xlsx")}
+      return <><Head eyebrow="Gestão logística" titulo={{auditoria:"Auditoria",lixeira:"Lixeira",relatorios:"Relatórios",transferencias:"Transferências"}[modo]} sub="Consulte registros e acompanhe as operações."/><div className="card">{privado&&<><label>Senha administrativa (exclusão)</label><input type="password" value={senha} onChange={e=>setSenha(e.target.value)}/></>}<button className="btn primary" onClick={carregar} disabled={ocupado}>{ocupado?"Carregando…":"Atualizar"}</button><div className="row2"><div><label>De</label><input type="date" value={inicio} onChange={e=>setInicio(e.target.value)}/></div><div><label>Até</label><input type="date" value={fim} onChange={e=>setFim(e.target.value)}/></div></div><label>Buscar por marca, SKU, responsável ou unidade</label><input value={busca} onChange={e=>setBusca(e.target.value)}/><div className="row2" style={{marginTop:12}}><button className="btn tint" onClick={excel}>Excel</button><button className="btn ghost" onClick={()=>window.print()}>Imprimir / PDF</button><button className="btn ghost" onClick={()=>XLSX.writeFile(XLSX.utils.table_to_book(document.getElementById("qv-report")),"QVestido.csv",{bookType:"csv"})}>CSV</button></div></div><div className="card"><img src={LOGO_URL} style={{width:120}}/><p>{filtrados.length} registros · {linhas.reduce((s,r)=>s+r.Peças,0)} peças · Emitido {fmtData(new Date())}</p><div style={{overflowX:"auto"}}><table id="qv-report" style={{width:"100%",fontSize:12,borderCollapse:"collapse"}}><thead><tr>{Object.keys(linhas[0]||{ID:""}).map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{linhas.map((r,i)=><tr key={i}>{Object.values(r).map((v,j)=><td key={j} style={{padding:8,borderBottom:"1px solid var(--sep)"}}>{v}</td>)}</tr>)}</tbody></table></div></div>{filtrados.map(r=><div className="card" key={r.id}><b>{r.id} · {r.acao||r.etapa||r.status||""}</b><p>{fmtData(r.data||r.data_etapa||r.data_criacao)}</p>{modo==="auditoria"&&<details><summary>Antes e depois</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{r.antes}\n{r.depois}</pre></details>}{modo==="lixeira"&&<button className="btn tint" onClick={async()=>{try{await api({action:"restoreRomaneio",id:r.id,senha});carregar()}catch(e){flash(e.message)}}}>Restaurar</button>}{modo==="transferencias"&&r.status==="enviado"&&<select value={r.etapa||"Criado"} onChange={async e=>{try{await api({action:"etapa",id:r.id,etapa:e.target.value});carregar()}catch(err){flash(err.message)}}}>{["Criado","Em separação","Separação concluída","Em trânsito","Recebido","Em conferência"].map(x=><option key={x}>{x}</option>)}</select>}</div>)}</>;
+    }
+
     function App(){
       const [theme,setTheme]=useState(localStorage.getItem("qv_theme")||"claro"),[nome,setNome]=useState(localStorage.getItem("qv_nome")||""),[view,setView]=useState("dashboard"),[rota,setRota]=useState({origem:"SP",destino:"Petrolina"}),[toast,setToast]=useState(""),[menuOpen,setMenuOpen]=useState(false);
       useEffect(()=>{document.documentElement.setAttribute("data-theme",theme);localStorage.setItem("qv_theme",theme)},[theme]);
@@ -856,6 +869,7 @@
       const flash=m=>{setToast(m);setTimeout(()=>setToast(""),2200)},nav=v=>{setView(v);setMenuOpen(false)};
       const NAV=[
         {grp:"Geral",items:[{id:"dashboard",ic:"grid-outline",lb:"Dashboard"},{id:"avulsos",ic:"reader-outline",lb:"Avulsos"},{id:"historico",ic:"albums-outline",lb:"Histórico & relatórios"}]},
+        {grp:"Gestão",items:[{id:"relatorios",ic:"document-text-outline",lb:"Relatórios"},{id:"transferencias",ic:"car-outline",lb:"Transferências"},{id:"auditoria",ic:"time-outline",lb:"Auditoria"},{id:"lixeira",ic:"trash-outline",lb:"Lixeira"}]},
         {grp:"São Paulo",items:[{id:"env_sp_pe",ic:"arrow-up-circle-outline",lb:"Enviar pra Petrolina"},{id:"conf_pe_sp",ic:"checkmark-circle-outline",lb:"Conferir de Petrolina"}]},
         {grp:"Petrolina",items:[{id:"env_pe_sp",ic:"arrow-up-circle-outline",lb:"Enviar pra SP"},{id:"conf_sp_pe",ic:"checkmark-circle-outline",lb:"Conferir de SP"}]}
       ];
@@ -871,6 +885,7 @@
         <div className={"backdrop"+(menuOpen?" show":"")} onClick={()=>setMenuOpen(false)}/>
         <aside className={"side"+(menuOpen?" open":"")}><div className="brand"><img src={LOGO_URL} alt="QVestido" onError={e=>e.currentTarget.style.display="none"}/><div className="tag">Logística de romaneios</div></div><nav>{NAV.map(g=><div key={g.grp}><div className="grp">{g.grp}</div>{g.items.map(it=><button key={it.id} className={"navi"+(activeId===it.id?" on":"")} onClick={()=>abrir(it.id)}><I name={it.ic} size={19}/> {it.lb}</button>)}</div>)}</nav><div className="who"><label>Quem está usando</label><input value={nome} onChange={e=>setNome(e.target.value)} placeholder="Seu nome"/></div><div className="themebar">{THEMES.map(t=><button key={t.id} className={"dot"+(theme===t.id?" on":"")} title={t.id} style={{background:t.cor}} onClick={()=>setTheme(t.id)}/>)}</div></aside>
         <div className="main"><div className="topbar"><button className="burger" onClick={()=>setMenuOpen(true)}><I name="menu-outline" size={26}/></button><img src={LOGO_URL} alt="QVestido"/></div><div className="content">
+          {["relatorios","transferencias","auditoria","lixeira"].includes(view)&&<Gestao key={view} modo={view} flash={flash}/>}
           {view==="dashboard"&&<Dashboard flash={flash} irPara={abrir}/>}
           {view==="avulsos"&&<Avulsos nome={nome} flash={flash}/>}
           {view==="enviar"&&<Enviar key={rota.origem+rota.destino} nome={nome} rota={rota} flash={flash}/>}
