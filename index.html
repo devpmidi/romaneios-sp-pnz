@@ -148,7 +148,6 @@
     }
     @media(max-width:720px){.kpis{grid-template-columns:1fr 1fr}.dashgrid{grid-template-columns:1fr}.row2{flex-wrap:wrap}.row2>*{min-width:180px}.grade{grid-template-columns:repeat(4,1fr)}}
     @media(max-width:520px){.grade{grid-template-columns:repeat(3,1fr)}.datebar{flex-direction:column;align-items:stretch}.datebar>div{width:100%}}
-  @media print{.side,.topbar,.btn,.toast,.pagehead,.content>.card:first-of-type{display:none!important}.content{padding:0;max-width:none}.card{box-shadow:none;break-inside:avoid}body{background:white;color:black}}
   </style>
 </head>
 
@@ -158,583 +157,7 @@
   <script type="text/babel">
     const {useState,useEffect,useMemo}=React;
 
-    const SCRIPT_URL="var SHEET_ROMANEIOS = 'Romaneios';
-var SHEET_ITENS     = 'Itens';
-var SHEET_AVULSOS   = 'Avulsos';   // <<< NOVA ABA
-
-var COLS_ROMANEIOS = [
-  'id','data_criacao','origem','destino','status',
-  'criado_por','conferido_por','data_conferencia','observacoes',
-  'qtd_edicoes','data_primeira_edicao'
-];
-var COLS_ITENS = [
-  'id','romaneio_id','marca','nome_produto','codigo_produto','endereco',
-  'quantidade_enviada','quantidade_conferida','status_item','observacao_item','link',
-  'grade_enviada','grade_conferida'
-];
-// Aba de anotações rápidas de peças soltas (sem cadastro / só Petrolina etc.)
-var COLS_AVULSOS = [
-  'id','data_criacao','texto','local','tag','quantidade','feito','criado_por'
-];
-
-// Grade padrao de tamanhos da QVestido (letra/numero).
-var GRADE_QV = ['Tamanho Único','XPP/34','PP/36','P/38','M/40','G/42','GG/44','G1/46','G2/48','G3/50','G4/52'];
-
-// Senha para EXCLUIR e para EDITAR romaneio. Troque aqui quando quiser mudar.
-var SENHA_EXCLUSAO = PropertiesService.getScriptProperties().getProperty('SENHA_EXCLUSAO');
-var SENHA_EDICAO = PropertiesService.getScriptProperties().getProperty('SENHA_EDICAO');
-
-// Regra de edicao:
-var MAX_EDICOES = 2;
-var JANELA_MS   = 48 * 60 * 60 * 1000;   // 48h a partir da 1a edicao
-
-/* ---------------------- SETUP (rode 1x) ---------------------- */
-function setup() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSheet_(ss, SHEET_ROMANEIOS, COLS_ROMANEIOS);
-  ensureSheet_(ss, SHEET_ITENS, COLS_ITENS);
-  ensureSheet_(ss, SHEET_AVULSOS, COLS_AVULSOS);   // <<< cria a aba Avulsos
-  Logger.log('Setup OK — abas Romaneios, Itens e Avulsos verificadas.');
-  // alerta bonitinho se rodar a partir da planilha; ignora se rodar pelo editor
-  try { SpreadsheetApp.getUi().alert('Setup concluido! Abas criadas/verificadas (incluindo Avulsos).'); } catch (e) {}
-}
-
-function ensureSheet_(ss, name, cols) {
-  var sh = ss.getSheetByName(name);
-  if (!sh) sh = ss.insertSheet(name);
-  var lastCol = Math.max(sh.getLastColumn(), 1);
-  var header = sh.getRange(1, 1, 1, lastCol).getValues()[0];
-  var hasHeader = header.join('') !== '';
-  if (!hasHeader) {
-    sh.getRange(1, 1, 1, cols.length).setValues([cols]);
-    sh.getRange(1, 1, 1, cols.length).setFontWeight('bold');
-    sh.setFrozenRows(1);
-    return sh;
-  }
-  // aba ja existe: adiciona no fim qualquer coluna nova que falte
-  var faltantes = cols.filter(function (c) { return header.indexOf(c) < 0; });
-  if (faltantes.length) {
-    sh.getRange(1, header.length + 1, 1, faltantes.length).setValues([faltantes]);
-    sh.getRange(1, 1, 1, header.length + faltantes.length).setFontWeight('bold');
-  }
-  return sh;
-}
-
-/* ---------------------- ROTEAMENTO ---------------------- */
-function doGet(e) {
-  return handle_(e, (e && e.parameter) ? e.parameter : {});
-}
-function doPost(e) {
-  var body = {};
-  try { body = JSON.parse(e.postData.contents); } catch (err) { body = {}; }
-  return handle_(e, body);
-}
-
-function handle_(e, params) {
-  var action = params.action || '';
-  try {
-    var out;
-    switch (action) {
-      case 'ping':            out = { ok: true, msg: 'pong', versao: 'senhas-propriedades-v1' }; break;
-      case 'listRomaneios':   out = { ok: true, romaneios: listRomaneios_(params.status, params.origem, params.destino) }; break;
-      case 'getRomaneio':     out = { ok: true, romaneio: getRomaneio_(params.id) }; break;
-      case 'createRomaneio':  out = { ok: true, id: createRomaneio_(params) }; break;
-      case 'editRomaneio':    out = { ok: true, romaneio: editRomaneio_(params) }; break;
-      case 'conferir':        out = { ok: true, romaneio: conferir_(params) }; break;
-      case 'deleteRomaneio':  out = { ok: true, deleted: deleteRomaneio_(params) }; break;
-      case 'parseLink':       out = { ok: true, dados: parseLink_(params.url) }; break;
-      // ---- AVULSOS ----
-      case 'listAvulsos':     out = { ok: true, avulsos: listAvulsos_() }; break;
-      case 'addAvulso':       out = { ok: true, avulso: addAvulso_(params) }; break;
-      case 'toggleAvulso':    out = { ok: true, avulso: toggleAvulso_(params) }; break;
-      case 'deleteAvulso':    out = { ok: true, deleted: deleteAvulso_(params) }; break;
-      case 'limparAvulsosFeitos': out = { ok: true, deleted: limparAvulsosFeitos_() }; break;
-      default:                out = { ok: false, erro: 'Acao desconhecida: ' + action };
-    }
-    return json_(out);
-  } catch (err) {
-    return json_({ ok: false, erro: String(err && err.message ? err.message : err) });
-  }
-}
-
-function json_(obj) {
-  return ContentService
-    .createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
-}
-
-/* ---------------------- LEITURA ---------------------- */
-function sheetToObjects_(name) {
-  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
-  if (!sh) return [];
-  var values = sh.getDataRange().getValues();
-  if (values.length < 2) return [];
-  var head = values[0];
-  var rows = [];
-  for (var i = 1; i < values.length; i++) {
-    var obj = {};
-    for (var c = 0; c < head.length; c++) obj[head[c]] = values[i][c];
-    if (String(obj.id) === '') continue;
-    rows.push(obj);
-  }
-  return rows;
-}
-
-// datas viram ISO string pro front conseguir ler com new Date(...)
-function normalizaDatas_(r) {
-  ['data_criacao','data_conferencia','data_primeira_edicao'].forEach(function (k) {
-    if (r[k] instanceof Date) r[k] = r[k].toISOString();
-  });
-  if (r.qtd_edicoes === '' || r.qtd_edicoes == null) r.qtd_edicoes = 0;
-  else r.qtd_edicoes = Number(r.qtd_edicoes) || 0;
-  return r;
-}
-
-function listRomaneios_(status, origem, destino) {
-  var rows = sheetToObjects_(SHEET_ROMANEIOS);
-  if (status)  rows = rows.filter(function (r) { return String(r.status) === status; });
-  if (origem)  rows = rows.filter(function (r) { return String(r.origem) === origem; });
-  if (destino) rows = rows.filter(function (r) { return String(r.destino) === destino; });
-  rows.sort(function (a, b) { return String(b.data_criacao).localeCompare(String(a.data_criacao)); });
-  return rows.map(normalizaDatas_);
-}
-
-function getRomaneio_(id) {
-  id = String(id);
-  var rom = sheetToObjects_(SHEET_ROMANEIOS).filter(function (r) { return String(r.id) === id; })[0];
-  if (!rom) throw new Error('Romaneio nao encontrado: ' + id);
-  normalizaDatas_(rom);
-  rom.itens = sheetToObjects_(SHEET_ITENS).filter(function (it) { return String(it.romaneio_id) === id; });
-  return rom;
-}
-
-/* ---------------------- ESCRITA ---------------------- */
-function createRomaneio_(params) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var shR = ss.getSheetByName(SHEET_ROMANEIOS);
-  var shI = ss.getSheetByName(SHEET_ITENS);
-  if (!shR || !shI) throw new Error('Rode a funcao "setup" primeiro.');
-
-  var id = 'R' + new Date().getTime();
-  var agora = new Date();
-
-  var itens = params.itens || [];
-  if (typeof itens === 'string') itens = JSON.parse(itens);
-  if (!itens.length) throw new Error('Romaneio sem itens.');
-
-  // monta a linha por NOME de coluna (assim funciona mesmo com colunas novas no fim)
-  var headR = shR.getRange(1, 1, 1, shR.getLastColumn()).getValues()[0];
-  var linhaR = {
-    id: id, data_criacao: agora, origem: params.origem || 'SP', destino: params.destino || 'Petrolina',
-    status: 'enviado', criado_por: params.criado_por || '', conferido_por: '', data_conferencia: '',
-    observacoes: params.observacoes || '', qtd_edicoes: 0, data_primeira_edicao: ''
-  };
-  shR.appendRow(headR.map(function (col) { return (col in linhaR) ? linhaR[col] : ''; }));
-
-  var headI = shI.getRange(1, 1, 1, shI.getLastColumn()).getValues()[0];
-  itens.forEach(function (it, idx) {
-    var grade = it.grade || {};
-    var total = somaGrade_(grade);
-    if (!total) total = Number(it.quantidade_enviada) || 0;
-    var linha = {
-      id: id + '-' + (idx + 1), romaneio_id: id,
-      marca: it.marca || '', nome_produto: it.nome_produto || '',
-      codigo_produto: it.codigo_produto || '', endereco: it.endereco || '',
-      quantidade_enviada: total, quantidade_conferida: '',
-      status_item: 'pendente', observacao_item: '', link: it.link || '',
-      grade_enviada: JSON.stringify(grade), grade_conferida: ''
-    };
-    shI.appendRow(headI.map(function (col) { return (col in linha) ? linha[col] : ''; }));
-  });
-
-  return id;
-}
-
-/* ---------------------- EDICAO (com senha + 2x/48h) ---------------------- */
-function editRomaneio_(params) {
-  // 1) senha no servidor
-  if (!SENHA_EDICAO) throw new Error('Senha nao configurada.');
-  if (String(params.senha || '') !== SENHA_EDICAO) {
-    throw new Error('Senha incorreta.');
-  }
-
-  var id = String(params.id || '');
-  if (!id) throw new Error('ID vazio.');
-
-  var itens = params.itens || [];
-  if (typeof itens === 'string') itens = JSON.parse(itens);
-  if (!itens.length) throw new Error('O romaneio precisa de pelo menos 1 item.');
-
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var shR = ss.getSheetByName(SHEET_ROMANEIOS);
-  var shI = ss.getSheetByName(SHEET_ITENS);
-  if (!shR || !shI) throw new Error('Rode a funcao "setup" primeiro.');
-
-  // AUTO-CORRECAO: garante as colunas de edicao antes de continuar
-  ensureSheet_(ss, SHEET_ROMANEIOS, COLS_ROMANEIOS);
-
-  // 2) acha a linha do romaneio
-  var dr = shR.getDataRange().getValues();
-  var hR = dr[0];
-  var cId       = hR.indexOf('id');
-  var cStatus   = hR.indexOf('status');
-  var cObs      = hR.indexOf('observacoes');
-  var cQtd      = hR.indexOf('qtd_edicoes');
-  var cPrimeira = hR.indexOf('data_primeira_edicao');
-
-  if (cQtd < 0 || cPrimeira < 0) {
-    throw new Error('Faltam colunas de edicao. Rode a funcao "setup" de novo.');
-  }
-
-  var rowIdx = -1;
-  for (var k = 1; k < dr.length; k++) {
-    if (String(dr[k][cId]) === id) { rowIdx = k; break; }
-  }
-  if (rowIdx < 0) throw new Error('Romaneio nao encontrado: ' + id);
-
-  var linha = dr[rowIdx];
-
-  // 3) so pode editar enquanto ainda nao foi conferido
-  var status = String(linha[cStatus]);
-  if (status !== 'enviado') {
-    throw new Error('So da pra editar romaneio ainda nao conferido (status atual: ' + status + ').');
-  }
-
-  // 5) regrava os itens: apaga os antigos e insere os novos
-  deleteRowsWhere_(shI, 'romaneio_id', id);
-
-  var headI = shI.getRange(1, 1, 1, shI.getLastColumn()).getValues()[0];
-  itens.forEach(function (it, idx) {
-    var grade = it.grade || {};
-    var total = somaGrade_(grade);
-    if (!total) total = Number(it.quantidade_enviada) || 0;
-    var l = {
-      id: id + '-' + (idx + 1), romaneio_id: id,
-      marca: it.marca || '', nome_produto: it.nome_produto || '',
-      codigo_produto: it.codigo_produto || '', endereco: it.endereco || '',
-      quantidade_enviada: total, quantidade_conferida: '',
-      status_item: 'pendente', observacao_item: '', link: it.link || '',
-      grade_enviada: JSON.stringify(grade), grade_conferida: ''
-    };
-    shI.appendRow(headI.map(function (col) { return (col in l) ? l[col] : ''; }));
-  });
-
-  // 6) atualiza cabecalho do romaneio (obs + contadores de edicao)
-  if (cObs >= 0 && ('observacoes' in params)) {
-    shR.getRange(rowIdx + 1, cObs + 1).setValue(params.observacoes || '');
-  }
-
-  return getRomaneio_(id);
-}
-
-function conferir_(params) {
-  var id = String(params.id);
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var shR = ss.getSheetByName(SHEET_ROMANEIOS);
-  var shI = ss.getSheetByName(SHEET_ITENS);
-
-  var itens = params.itens || [];
-  if (typeof itens === 'string') itens = JSON.parse(itens);
-
-  var confMap = {};
-  itens.forEach(function (it) { confMap[String(it.id)] = it; });
-
-  var data = shI.getDataRange().getValues();
-  var head = data[0];
-  var iId = head.indexOf('id');
-  var iConf = head.indexOf('quantidade_conferida');
-  var iStatus = head.indexOf('status_item');
-  var iObs = head.indexOf('observacao_item');
-  var iGradeC = head.indexOf('grade_conferida');
-
-  var temDivergencia = false;
-  for (var r = 1; r < data.length; r++) {
-    var itemId = String(data[r][iId]);
-    if (confMap[itemId]) {
-      var c = confMap[itemId];
-      var gradeC = c.grade_conferida || {};
-      var total = somaGrade_(gradeC);
-      if (!total) total = Number(c.quantidade_conferida) || 0;
-      shI.getRange(r + 1, iConf + 1).setValue(total);
-      shI.getRange(r + 1, iStatus + 1).setValue(c.status_item || 'ok');
-      shI.getRange(r + 1, iObs + 1).setValue(c.observacao_item || '');
-      if (iGradeC >= 0) shI.getRange(r + 1, iGradeC + 1).setValue(JSON.stringify(gradeC));
-      if (c.status_item && c.status_item !== 'ok') temDivergencia = true;
-    }
-  }
-
-  var dr = shR.getDataRange().getValues();
-  var hR = dr[0];
-  var rId = hR.indexOf('id');
-  var rStatus = hR.indexOf('status');
-  var rConfPor = hR.indexOf('conferido_por');
-  var rDataConf = hR.indexOf('data_conferencia');
-  for (var k = 1; k < dr.length; k++) {
-    if (String(dr[k][rId]) === id) {
-      shR.getRange(k + 1, rStatus + 1).setValue(temDivergencia ? 'divergencia' : 'conferido');
-      shR.getRange(k + 1, rConfPor + 1).setValue(params.conferido_por || '');
-      shR.getRange(k + 1, rDataConf + 1).setValue(new Date());
-      break;
-    }
-  }
-
-  return getRomaneio_(id);
-}
-
-/* ---------------------- EXCLUSAO (com senha) ---------------------- */
-function deleteRomaneio_(params) {
-  if (!SENHA_EXCLUSAO) throw new Error('Senha nao configurada.');
-  if (String(params.senha || '') !== SENHA_EXCLUSAO) {
-    throw new Error('Senha incorreta.');
-  }
-  var id = String(params.id || '');
-  if (!id) throw new Error('ID vazio.');
-
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var apagados = deleteRowsWhere_(ss.getSheetByName(SHEET_ROMANEIOS), 'id', id);
-  var itensApagados = deleteRowsWhere_(ss.getSheetByName(SHEET_ITENS), 'romaneio_id', id);
-
-  if (!apagados) throw new Error('Romaneio nao encontrado: ' + id);
-  return { romaneio: apagados, itens: itensApagados };
-}
-
-// Apaga (de baixo pra cima) todas as linhas onde a coluna `col` == `val`.
-function deleteRowsWhere_(sh, col, val) {
-  if (!sh) return 0;
-  var data = sh.getDataRange().getValues();
-  if (data.length < 2) return 0;
-  var idx = data[0].indexOf(col);
-  if (idx < 0) return 0;
-  var n = 0;
-  for (var r = data.length - 1; r >= 1; r--) {
-    if (String(data[r][idx]) === String(val)) { sh.deleteRow(r + 1); n++; }
-  }
-  return n;
-}
-
-/* ============================================================
-   AVULSOS — anotações rápidas de peças soltas
-   ============================================================ */
-function avulsosSheet_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName(SHEET_AVULSOS);
-  if (!sh) sh = ensureSheet_(ss, SHEET_AVULSOS, COLS_AVULSOS);  // cria sozinha se faltar
-  else ensureSheet_(ss, SHEET_AVULSOS, COLS_AVULSOS);           // garante colunas
-  return sh;
-}
-
-function normalizaAvulso_(r) {
-  if (r.data_criacao instanceof Date) r.data_criacao = r.data_criacao.toISOString();
-  r.feito = (String(r.feito) === 'true' || r.feito === true);
-  r.quantidade = (r.quantidade === '' || r.quantidade == null) ? '' : (Number(r.quantidade) || r.quantidade);
-  return r;
-}
-
-function listAvulsos_() {
-  avulsosSheet_(); // garante a aba
-  var rows = sheetToObjects_(SHEET_AVULSOS);
-  rows.sort(function (a, b) { return String(b.data_criacao).localeCompare(String(a.data_criacao)); });
-  return rows.map(normalizaAvulso_);
-}
-
-function addAvulso_(params) {
-  var sh = avulsosSheet_();
-  var texto = String(params.texto || '').trim();
-  if (!texto) throw new Error('Escreva algo pra anotar.');
-
-  var id = 'A' + new Date().getTime();
-  var linha = {
-    id: id,
-    data_criacao: new Date(),
-    texto: texto,
-    local: params.local || '',        // ex: Petrolina, SP, Interno
-    tag: params.tag || '',            // ex: sem cadastro, so petrolina...
-    quantidade: (params.quantidade === '' || params.quantidade == null) ? '' : params.quantidade,
-    feito: false,
-    criado_por: params.criado_por || ''
-  };
-  var head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
-  sh.appendRow(head.map(function (col) { return (col in linha) ? linha[col] : ''; }));
-
-  return normalizaAvulso_(linha);
-}
-
-function toggleAvulso_(params) {
-  var sh = avulsosSheet_();
-  var id = String(params.id || '');
-  if (!id) throw new Error('ID vazio.');
-
-  var data = sh.getDataRange().getValues();
-  var head = data[0];
-  var iId = head.indexOf('id');
-  var iFeito = head.indexOf('feito');
-  if (iFeito < 0) throw new Error('Coluna "feito" nao encontrada.');
-
-  for (var r = 1; r < data.length; r++) {
-    if (String(data[r][iId]) === id) {
-      var atual = (String(data[r][iFeito]) === 'true' || data[r][iFeito] === true);
-      var novo = ('feito' in params) ? !!params.feito : !atual;
-      sh.getRange(r + 1, iFeito + 1).setValue(novo);
-      var obj = {};
-      for (var c = 0; c < head.length; c++) obj[head[c]] = data[r][c];
-      obj.feito = novo;
-      return normalizaAvulso_(obj);
-    }
-  }
-  throw new Error('Anotacao nao encontrada: ' + id);
-}
-
-function deleteAvulso_(params) {
-  var sh = avulsosSheet_();
-  var id = String(params.id || '');
-  if (!id) throw new Error('ID vazio.');
-  var n = deleteRowsWhere_(sh, 'id', id);
-  if (!n) throw new Error('Anotacao nao encontrada: ' + id);
-  return n;
-}
-
-function limparAvulsosFeitos_() {
-  var sh = avulsosSheet_();
-  var data = sh.getDataRange().getValues();
-  if (data.length < 2) return 0;
-  var head = data[0];
-  var iFeito = head.indexOf('feito');
-  if (iFeito < 0) return 0;
-  var n = 0;
-  for (var r = data.length - 1; r >= 1; r--) {
-    var feito = (String(data[r][iFeito]) === 'true' || data[r][iFeito] === true);
-    if (feito) { sh.deleteRow(r + 1); n++; }
-  }
-  return n;
-}
-
-/* ---------------------- PARSER DE LINK ---------------------- */
-function parseLink_(url) {
-  if (!url) throw new Error('URL vazia.');
-  var html = '';
-  try {
-    html = UrlFetchApp.fetch(url, {
-      muteHttpExceptions: true,
-      followRedirects: true,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QVestidoBot/1.0)' }
-    }).getContentText();
-  } catch (err) {
-    throw new Error('Nao consegui abrir o link: ' + err);
-  }
-
-  var dados = { marca: '', nome_produto: '', codigo_produto: '', link: url };
-
-  dados.nome_produto = clean_(metaContent_(html, 'og:title'));
-
-  var mSku = html.match(/SKU:\s*<[^>]*>\s*([A-Za-z0-9._\-\/]+)/i) ||
-             html.match(/SKU[:\s]*<\/[^>]*>\s*<[^>]*>\s*([A-Za-z0-9._\-\/]+)/i) ||
-             html.match(/["']sku["']\s*:\s*["']([^"']+)["']/i) ||
-             html.match(/SKU:\s*([A-Za-z0-9._\-\/]+)/i);
-  if (mSku) dados.codigo_produto = clean_(mSku[1]);
-
-  if (dados.nome_produto && dados.nome_produto.indexOf(' - ') >= 0) {
-    var partes = dados.nome_produto.split(' - ');
-    dados.marca = clean_(partes[partes.length - 1]);
-  }
-  if (!dados.marca) dados.marca = detectarMarca_(html, url);
-
-  if (!dados.nome_produto) dados.nome_produto = clean_(tagText_(html, 'title'));
-  return dados;
-}
-
-var MARCAS_QV = ['Artsy','Doce Maria','Doce Trama','Hapuk','Jany Pim','Laura Rosa',
-  'Lekazis','Linda de Morrer','Liz','Luzia Fazzolli','Puro Sharmy','Tata Martello',
-  'Titanium Jeans','Tlic Rio','Via Tolentino'];
-
-function detectarMarca_(html, url) {
-  var alvo = (url + ' ' + html).toLowerCase();
-  for (var i = 0; i < MARCAS_QV.length; i++) {
-    var slug = MARCAS_QV[i].toLowerCase().replace(/\s+/g, '-');
-    if (alvo.indexOf(slug) >= 0 || alvo.indexOf(MARCAS_QV[i].toLowerCase()) >= 0) {
-      return MARCAS_QV[i];
-    }
-  }
-  return '';
-}
-
-function extractJsonLd_(html) {
-  var re = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-  var m;
-  while ((m = re.exec(html)) !== null) {
-    try {
-      var data = JSON.parse(m[1].trim());
-      var node = findProduct_(data);
-      if (node) return node;
-    } catch (e) { /* ignora bloco invalido */ }
-  }
-  return null;
-}
-
-function findProduct_(data) {
-  if (!data) return null;
-  if (Array.isArray(data)) {
-    for (var i = 0; i < data.length; i++) {
-      var f = findProduct_(data[i]);
-      if (f) return f;
-    }
-    return null;
-  }
-  if (data['@graph']) return findProduct_(data['@graph']);
-  var t = data['@type'];
-  if (t === 'Product' || (Array.isArray(t) && t.indexOf('Product') >= 0)) return data;
-  return null;
-}
-
-function metaContent_(html, prop) {
-  var patterns = [
-    new RegExp('<meta[^>]+(?:property|name)=["\']' + esc_(prop) + '["\'][^>]+content=["\']([^"\']*)["\']', 'i'),
-    new RegExp('<meta[^>]+content=["\']([^"\']*)["\'][^>]+(?:property|name)=["\']' + esc_(prop) + '["\']', 'i')
-  ];
-  for (var i = 0; i < patterns.length; i++) {
-    var m = html.match(patterns[i]);
-    if (m) return m[1];
-  }
-  return '';
-}
-
-function tagText_(html, tag) {
-  var m = html.match(new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)<\\/' + tag + '>', 'i'));
-  return m ? m[1] : '';
-}
-
-function esc_(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-
-function somaGrade_(grade) {
-  if (!grade || typeof grade !== 'object') return 0;
-  var t = 0;
-  for (var k in grade) t += Number(grade[k]) || 0;
-  return t;
-}
-
-function clean_(s) {
-  if (!s) return '';
-  return String(s)
-    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
-}
-
-function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
-  if (!url || !url.trim()) return '';
-  try {
-    var blob = UrlFetchApp.fetch(url, {
-      muteHttpExceptions: true,
-      headers: { 'User-Agent': 'Mozilla/5.0' }
-    }).getBlob();
-    
-    var folder = DriveApp.getFolderById(pastaId);
-    var file = folder.createFile(blob.setName(nomeProduto + '_' + new Date().getTime() + '.jpg'));
-    file.setSharing(DriveApp.Access.ANYONE, DriveApp.Permission.VIEW);
-    
-    return file.getUrl(); // URL pública
-  } catch (err) {
-    return ''; // se falhar, deixa em branco
-  }
-}";
+    const SCRIPT_URL="https://script.google.com/macros/s/AKfycbxcuG_plmwPuXsOrI5C098Sehl-__nJCHq-9wsxgl_Sl1OedC8_rNUM9u_8x_ZPYQ8QtA/exec";
     const LOGO_URL="https://recursos.qvestido.com.br/i/SVG-diversos/logo.svg";
     const GRADE=["Tamanho Único","XPP/34","PP/36","P/38","M/40","G/42","GG/44","G1/46","G2/48","G3/50","G4/52"];
     const THEMES=[
@@ -753,7 +176,7 @@ function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
       const res=await fetch(SCRIPT_URL,{
         method:"POST",
         headers:{"Content-Type":"text/plain;charset=utf-8"},
-        body:JSON.stringify({responsavel:localStorage.getItem("qv_nome")||"",...payload})
+        body:JSON.stringify(payload)
       });
       if(!res.ok) throw new Error("Falha na comunicação com o Apps Script.");
       const data=await res.json();
@@ -800,7 +223,7 @@ function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
       if(!v)return "";
       const d=new Date(v);
       if(isNaN(d))return String(v);
-      return d.toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo",day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
+      return d.toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
     }
     function fmtDia(v){
       const d=new Date(v);
@@ -1078,10 +501,10 @@ function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
       }
       async function remover(a){
         setDel(null);setLista(l=>l.filter(x=>x.id!==a.id));
-        try{await api({action:"deleteAvulso",id:a.id,senha:prompt("Senha de exclusão")});flash("Removido 🗑️")}catch(e){flash("Erro: "+e.message);carregar()}
+        try{await api({action:"deleteAvulso",id:a.id});flash("Removido 🗑️")}catch(e){flash("Erro: "+e.message);carregar()}
       }
       async function limparFeitos(){
-        try{const {deleted}=await api({action:"limparAvulsosFeitos",senha:prompt("Senha de exclusão")});flash(`${deleted||0} concluído(s) limpo(s) 🧹`);carregar()}catch(e){flash("Erro: "+e.message)}
+        try{const {deleted}=await api({action:"limparAvulsosFeitos"});flash(`${deleted||0} concluído(s) limpo(s) 🧹`);carregar()}catch(e){flash("Erro: "+e.message)}
       }
       const filtrada=useMemo(()=>{const l=lista||[];if(filtro==="abertos")return l.filter(a=>!a.feito);if(filtro==="feitos")return l.filter(a=>a.feito);return l},[lista,filtro]);
       const abertos=(lista||[]).filter(a=>!a.feito).length,feitos=(lista||[]).filter(a=>a.feito).length;
@@ -1390,7 +813,7 @@ function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
       const carregar=async()=>{setDados(null);try{const {romaneios}=await api({action:"listRomaneios"});setDados(romaneios||[])}catch(e){flash("Erro: "+e.message);setDados([])}};
       useEffect(()=>{carregar()},[]);
       const toggleSel=id=>setSel(s=>{const n=new Set(s);if(n.has(id))n.delete(id);else n.add(id);return n});
-      async function confirmarDelete(senha){const motivo=prompt("Motivo da exclusão:");if(!motivo?.trim())throw new Error("Informe o motivo.");await api({action:"deleteRomaneio",id:del.id,senha,motivo});setDel(null);flash("Romaneio excluído 🗑️");carregar()}
+      async function confirmarDelete(senha){await api({action:"deleteRomaneio",id:del.id,senha});setDel(null);flash("Romaneio excluído 🗑️");carregar()}
       async function abrirEdicao(r){
         const estado=estadoEdicao(r);
         if(!estado.podeEditar){flash(r.status!=="enviado"?"Só dá pra editar romaneio ainda não conferido.":"Limite de edições atingido ou janela de 48h encerrada.");return}
@@ -1426,18 +849,6 @@ function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
       </div>
     }
 
-
-    function Gestao({modo,flash}){
-      const [dados,setDados]=useState([]),[senha,setSenha]=useState(""),[inicio,setInicio]=useState(""),[fim,setFim]=useState(""),[busca,setBusca]=useState(""),[ocupado,setOcupado]=useState(false);
-      const privado=modo==="auditoria"||modo==="lixeira";
-      async function carregar(){setOcupado(true);try{const r=await api({action:privado?modo:"relatorio",senha});setDados(r.registros||[])}catch(e){flash(e.message)}finally{setOcupado(false)}}
-      useEffect(()=>{setDados([]);if(!privado)carregar()},[modo]);
-      const filtrados=dados.filter(r=>{const dia=String(r.data||r.data_criacao||"").slice(0,10);return (!inicio||dia>=inicio)&&(!fim||dia<=fim)&&JSON.stringify(r).toLowerCase().includes(busca.toLowerCase())});
-      const linhas=filtrados.map(r=>({ID:r.id,Data:fmtData(r.data||r.data_criacao),Responsável:r.responsavel||r.criado_por||"",Origem:r.origem||"",Destino:r.destino||"",Status:r.status||r.resultado||"",Etapa:r.etapa||"",Ação:r.acao||"",Motivo:r.motivo||"",Peças:(r.itens||[]).reduce((s,i)=>s+Number(i.quantidade_enviada||0),0)}));
-      function excel(){const w=XLSX.utils.book_new();XLSX.utils.book_append_sheet(w,XLSX.utils.json_to_sheet(linhas),"Resumo");const itens=filtrados.flatMap(r=>(r.itens||[]).map(i=>({...i,romaneio_id:r.id})));if(itens.length)XLSX.utils.book_append_sheet(w,XLSX.utils.json_to_sheet(itens),"Itens");if(modo==="auditoria")XLSX.utils.book_append_sheet(w,XLSX.utils.json_to_sheet(filtrados),"Auditoria");XLSX.writeFile(w,"QVestido-"+modo+".xlsx")}
-      return <><Head eyebrow="Gestão logística" titulo={{auditoria:"Auditoria",lixeira:"Lixeira",relatorios:"Relatórios",transferencias:"Transferências"}[modo]} sub="Consulte registros e acompanhe as operações."/><div className="card">{privado&&<><label>Senha administrativa (exclusão)</label><input type="password" value={senha} onChange={e=>setSenha(e.target.value)}/></>}<button className="btn primary" onClick={carregar} disabled={ocupado}>{ocupado?"Carregando…":"Atualizar"}</button><div className="row2"><div><label>De</label><input type="date" value={inicio} onChange={e=>setInicio(e.target.value)}/></div><div><label>Até</label><input type="date" value={fim} onChange={e=>setFim(e.target.value)}/></div></div><label>Buscar por marca, SKU, responsável ou unidade</label><input value={busca} onChange={e=>setBusca(e.target.value)}/><div className="row2" style={{marginTop:12}}><button className="btn tint" onClick={excel}>Excel</button><button className="btn ghost" onClick={()=>window.print()}>Imprimir / PDF</button><button className="btn ghost" onClick={()=>XLSX.writeFile(XLSX.utils.table_to_book(document.getElementById("qv-report")),"QVestido.csv",{bookType:"csv"})}>CSV</button></div></div><div className="card"><img src={LOGO_URL} style={{width:120}}/><p>{filtrados.length} registros · {linhas.reduce((s,r)=>s+r.Peças,0)} peças · Emitido {fmtData(new Date())}</p><div style={{overflowX:"auto"}}><table id="qv-report" style={{width:"100%",fontSize:12,borderCollapse:"collapse"}}><thead><tr>{Object.keys(linhas[0]||{ID:""}).map(k=><th key={k}>{k}</th>)}</tr></thead><tbody>{linhas.map((r,i)=><tr key={i}>{Object.values(r).map((v,j)=><td key={j} style={{padding:8,borderBottom:"1px solid var(--sep)"}}>{v}</td>)}</tr>)}</tbody></table></div></div>{filtrados.map(r=><div className="card" key={r.id}><b>{r.id} · {r.acao||r.etapa||r.status||""}</b><p>{fmtData(r.data||r.data_etapa||r.data_criacao)}</p>{modo==="auditoria"&&<details><summary>Antes e depois</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{r.antes}\n{r.depois}</pre></details>}{modo==="lixeira"&&<button className="btn tint" onClick={async()=>{try{await api({action:"restoreRomaneio",id:r.id,senha});carregar()}catch(e){flash(e.message)}}}>Restaurar</button>}{modo==="transferencias"&&r.status==="enviado"&&<select value={r.etapa||"Criado"} onChange={async e=>{try{await api({action:"etapa",id:r.id,etapa:e.target.value});carregar()}catch(err){flash(err.message)}}}>{["Criado","Em separação","Separação concluída","Em trânsito","Recebido","Em conferência"].map(x=><option key={x}>{x}</option>)}</select>}</div>)}</>;
-    }
-
     function App(){
       const [theme,setTheme]=useState(localStorage.getItem("qv_theme")||"claro"),[nome,setNome]=useState(localStorage.getItem("qv_nome")||""),[view,setView]=useState("dashboard"),[rota,setRota]=useState({origem:"SP",destino:"Petrolina"}),[toast,setToast]=useState(""),[menuOpen,setMenuOpen]=useState(false);
       useEffect(()=>{document.documentElement.setAttribute("data-theme",theme);localStorage.setItem("qv_theme",theme)},[theme]);
@@ -1445,7 +856,6 @@ function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
       const flash=m=>{setToast(m);setTimeout(()=>setToast(""),2200)},nav=v=>{setView(v);setMenuOpen(false)};
       const NAV=[
         {grp:"Geral",items:[{id:"dashboard",ic:"grid-outline",lb:"Dashboard"},{id:"avulsos",ic:"reader-outline",lb:"Avulsos"},{id:"historico",ic:"albums-outline",lb:"Histórico & relatórios"}]},
-        {grp:"Gestão",items:[{id:"relatorios",ic:"document-text-outline",lb:"Relatórios"},{id:"transferencias",ic:"car-outline",lb:"Transferências"},{id:"auditoria",ic:"time-outline",lb:"Auditoria"},{id:"lixeira",ic:"trash-outline",lb:"Lixeira"}]},
         {grp:"São Paulo",items:[{id:"env_sp_pe",ic:"arrow-up-circle-outline",lb:"Enviar pra Petrolina"},{id:"conf_pe_sp",ic:"checkmark-circle-outline",lb:"Conferir de Petrolina"}]},
         {grp:"Petrolina",items:[{id:"env_pe_sp",ic:"arrow-up-circle-outline",lb:"Enviar pra SP"},{id:"conf_sp_pe",ic:"checkmark-circle-outline",lb:"Conferir de SP"}]}
       ];
@@ -1461,7 +871,6 @@ function saveImageToGoogleDrive_(url, nomeProduto, pastaId) {
         <div className={"backdrop"+(menuOpen?" show":"")} onClick={()=>setMenuOpen(false)}/>
         <aside className={"side"+(menuOpen?" open":"")}><div className="brand"><img src={LOGO_URL} alt="QVestido" onError={e=>e.currentTarget.style.display="none"}/><div className="tag">Logística de romaneios</div></div><nav>{NAV.map(g=><div key={g.grp}><div className="grp">{g.grp}</div>{g.items.map(it=><button key={it.id} className={"navi"+(activeId===it.id?" on":"")} onClick={()=>abrir(it.id)}><I name={it.ic} size={19}/> {it.lb}</button>)}</div>)}</nav><div className="who"><label>Quem está usando</label><input value={nome} onChange={e=>setNome(e.target.value)} placeholder="Seu nome"/></div><div className="themebar">{THEMES.map(t=><button key={t.id} className={"dot"+(theme===t.id?" on":"")} title={t.id} style={{background:t.cor}} onClick={()=>setTheme(t.id)}/>)}</div></aside>
         <div className="main"><div className="topbar"><button className="burger" onClick={()=>setMenuOpen(true)}><I name="menu-outline" size={26}/></button><img src={LOGO_URL} alt="QVestido"/></div><div className="content">
-          {["relatorios","transferencias","auditoria","lixeira"].includes(view)&&<Gestao key={view} modo={view} flash={flash}/>}
           {view==="dashboard"&&<Dashboard flash={flash} irPara={abrir}/>}
           {view==="avulsos"&&<Avulsos nome={nome} flash={flash}/>}
           {view==="enviar"&&<Enviar key={rota.origem+rota.destino} nome={nome} rota={rota} flash={flash}/>}
